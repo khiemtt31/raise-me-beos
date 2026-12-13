@@ -13,6 +13,11 @@
 			"simple": { "limit": 3, "period": 60 }
 		}
 	],
+	"send_email": [
+		{
+			"name": "EMAIL"
+		}
+	],
 	"assets": {
 		"directory": "./dist",
 		"binding": "ASSETS",

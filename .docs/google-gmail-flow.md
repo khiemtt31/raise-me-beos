@@ -6,7 +6,7 @@ This guide enables the portfolio contact form from a new Google Cloud project th
 - Browser request: src/scripts/contact-form.ts
 - Worker endpoint: POST /api/contact in src/worker.ts
 - Worker: raise-me-beos
-- Production site: https://raise-me-beos-hanzo.uk
+- Production site: https://portfolio.hanzotran.dpdns.org
 - Local site: http://localhost:4321
 - Local Worker: http://localhost:8787
 
@@ -58,7 +58,7 @@ Open Google Auth Platform > Branding and configure:
 - App name: for example, Khiem Hanzo Tran Portfolio.
 - User support email: the sender/owner account.
 - Developer contact information: an address you monitor.
-- App homepage: https://raise-me-beos-hanzo.uk/
+- App homepage: https://portfolio.hanzotran.dpdns.org/
 
 Save the configuration.
 
@@ -251,8 +251,8 @@ A successful deployment does not prove Gmail delivery works.
 
 Check the site and route:
 
-    curl -i https://raise-me-beos-hanzo.uk/
-    curl -i https://raise-me-beos-hanzo.uk/api/contact
+    curl -i https://portfolio.hanzotran.dpdns.org/
+    curl -i https://portfolio.hanzotran.dpdns.org/api/contact
 
 Expected results:
 
@@ -261,8 +261,8 @@ Expected results:
 
 Submit exactly one controlled valid message to test provider integration. This sends a real email to CONTACT_EMAIL:
 
-    curl -i -X POST https://raise-me-beos-hanzo.uk/api/contact \
-      -H 'Origin: https://raise-me-beos-hanzo.uk' \
+    curl -i -X POST https://portfolio.hanzotran.dpdns.org/api/contact \
+      -H 'Origin: https://portfolio.hanzotran.dpdns.org' \
       -H 'Content-Type: application/json' \
       --data '{"name":"Production Gmail test","email":"your-real-reply-address@example.com","message":"Production Gmail delivery test. Please ignore."}'
 

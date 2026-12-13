@@ -1,7 +1,7 @@
 const contactForm = document.querySelector<HTMLFormElement>('[data-contact-form]');
 
 if (contactForm) {
-	type StatusState = 'success' | 'warning' | 'error' | '';
+	type StatusState = 'info' | 'success' | 'warning' | 'error' | '';
 
 	class ContactRequestError extends Error {
 		status: number;
@@ -59,7 +59,7 @@ if (contactForm) {
 
 		submitting = true;
 		if (submitButton) submitButton.disabled = true;
-		setStatus('Sending…', '');
+		setStatus('Sending…', 'info');
 
 		try {
 			const response = await fetch(contactForm.action, {

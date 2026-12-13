@@ -1,7 +1,7 @@
 const WEEKLY_SEND_LIMIT = 5;
 const MAX_BODY_BYTES = 32 * 1024;
 const BODY_TIMEOUT_MS = 5000;
-const PROVIDER_TIMEOUT_MS = 10000;
+const CONTACT_SENDER = 'contact@portfolio.hanzotran.dpdns.org';
 
 class RequestError extends Error {
 	status: number;
@@ -12,20 +12,13 @@ class RequestError extends Error {
 }
 
 class ProviderError extends Error {
-	stage: 'oauth' | 'gmail';
-	status?: number;
-	constructor(stage: 'oauth' | 'gmail', status?: number, detail?: string) {
-		super(`${stage} provider request failed${status ? ` with ${status}` : ''}${detail ? ` (${detail})` : ''}`);
-		this.stage = stage;
-		this.status = status;
+	constructor(detail?: string) {
+		super(`email provider request failed${detail ? ` (${detail})` : ''}`);
 	}
 }
 
-interface Env extends Pick<Cloudflare.Env, 'ASSETS' | 'CONTACT_QUOTA' | 'CONTACT_ATTEMPTS'> {
+interface Env extends Pick<Cloudflare.Env, 'ASSETS' | 'CONTACT_QUOTA' | 'CONTACT_ATTEMPTS' | 'EMAIL'> {
 	CONTACT_EMAIL: string;
-	GOOGLE_CLIENT_ID: string;
-	GOOGLE_CLIENT_SECRET: string;
-	GOOGLE_REFRESH_TOKEN: string;
 }
 
 interface ContactPayload {
@@ -150,8 +143,7 @@ async function handleContact(request: Request, env: Env): Promise<Response> {
 		return json({ message: 'Please provide a valid name, email, and message.' }, 400);
 	}
 
-	const missingConfiguration = (['CONTACT_EMAIL', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN'] as const)
-		.filter((key) => !env[key]);
+	const missingConfiguration = (['CONTACT_EMAIL', 'EMAIL'] as const).filter((key) => !env[key]);
 
 	if (missingConfiguration.length > 0 || !isEmail(env.CONTACT_EMAIL)) {
 		console.error('Contact email configuration missing', missingConfiguration);
@@ -166,17 +158,16 @@ async function handleContact(request: Request, env: Env): Promise<Response> {
 
 	let sendStarted = false;
 	try {
-		const accessToken = await getAccessToken(env);
 		sendStarted = true;
-		await sendGmailMessage(accessToken, env.CONTACT_EMAIL, { name, email, message });
+		await sendContactEmail(env, { name, email, message });
 		return json({ message: 'Message sent. I’ll get back to you soon.' });
 	} catch (error) {
-		// Once a send starts, a lost response may still mean Gmail delivered it.
+		// Once a send starts, a lost response may still mean the provider delivered it.
 		// Keep its slot and do not retry automatically on ambiguous outcomes.
 		if (error instanceof ProviderError) {
 			console.error(error.message);
 		} else {
-			console.error(sendStarted ? 'Contact delivery outcome uncertain' : 'Contact token request failed');
+			console.error(sendStarted ? 'Contact delivery outcome uncertain' : 'Contact delivery failed before sending');
 		}
 		if (!sendStarted) {
 			await useQuota(env, 'release', week).catch(() => {
@@ -204,106 +195,33 @@ async function useQuota(env: Env, action: 'reserve' | 'release', week: string): 
 	return { ok: response.ok && result.ok, remaining: result.remaining ?? 0 };
 }
 
-async function getAccessToken(env: Env): Promise<string> {
-	let response: Response;
-	try {
-		response = await fetch('https://oauth2.googleapis.com/token', {
-			signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
-			redirect: 'manual',
-			method: 'POST',
-			headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-			body: new URLSearchParams({
-				client_id: env.GOOGLE_CLIENT_ID,
-				client_secret: env.GOOGLE_CLIENT_SECRET,
-				refresh_token: env.GOOGLE_REFRESH_TOKEN,
-				grant_type: 'refresh_token',
-			}),
-		});
-	} catch (error) {
-		throw new ProviderError('oauth', undefined, providerExceptionDetail(error));
-	}
-
-	let body: string;
-	try {
-		body = await response.text();
-	} catch {
-		throw new ProviderError('oauth', response.status, 'response body unavailable');
-	}
-
-	const detail = providerErrorDetail(body);
-	if (!response.ok) throw new ProviderError('oauth', response.status, detail);
-
-	let result: { access_token?: string };
-	try {
-		result = JSON.parse(body) as { access_token?: string };
-	} catch {
-		throw new ProviderError('oauth', response.status, 'invalid JSON response');
-	}
-	if (!result.access_token) throw new ProviderError('oauth', response.status, detail ?? 'access token missing');
-	return result.access_token;
-}
-
-async function sendGmailMessage(
-	accessToken: string,
-	recipientEmail: string,
+async function sendContactEmail(
+	env: Env,
 	contact: { name: string; email: string; message: string },
 ): Promise<void> {
-	const subject = `Portfolio contact from ${headerSafe(contact.name)}`;
-	const mimeMessage = [
-		`From: Khiem Hanzo Tran <${recipientEmail}>`,
-		`To: ${recipientEmail}`,
-		`Reply-To: ${headerSafe(contact.email)}`,
-		`Subject: ${headerSafe(subject)}`,
-		'MIME-Version: 1.0',
-		'Content-Type: text/plain; charset="UTF-8"',
-		'Content-Transfer-Encoding: 8bit',
-		'',
-		`Name: ${contact.name}`,
-		`Email: ${contact.email}`,
-		'',
-		contact.message,
-	].join('\r\n');
-
-	let response: Response;
 	try {
-		response = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
-			signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
-			redirect: 'manual',
-			method: 'POST',
-			headers: {
-				Authorization: `Bearer ${accessToken}`,
-				'Content-Type': 'application/json',
-			},
-			body: JSON.stringify({ raw: base64UrlEncode(mimeMessage) }),
+		await env.EMAIL.send({
+			from: { email: CONTACT_SENDER, name: 'Khiem Hanzo Tran' },
+			to: env.CONTACT_EMAIL,
+			replyTo: { email: contact.email, name: headerSafe(contact.name) },
+			subject: `Portfolio contact from ${headerSafe(contact.name)}`,
+			text: [
+				`Name: ${contact.name}`,
+				`Email: ${contact.email}`,
+				'',
+				contact.message,
+			].join('\n'),
 		});
 	} catch (error) {
-		throw new ProviderError('gmail', undefined, providerExceptionDetail(error));
-	}
-
-	if (!response.ok) {
-		const body = await response.text().catch(() => '');
-		throw new ProviderError('gmail', response.status, providerErrorDetail(body));
-	}
-}
-
-function providerErrorDetail(body: string): string | undefined {
-	try {
-		const parsed: unknown = JSON.parse(body);
-		if (!parsed || typeof parsed !== 'object') return undefined;
-		const record = parsed as Record<string, unknown>;
-		const code = typeof record.error === 'string' ? record.error : '';
-		const description = typeof record.error_description === 'string' ? record.error_description : '';
-		const detail = [code, description].filter(Boolean).join(': ');
-		return detail ? detail.replace(/[\r\n]+/g, ' ').slice(0, 180) : undefined;
-	} catch {
-		return undefined;
+		throw new ProviderError(providerExceptionDetail(error));
 	}
 }
 
 function providerExceptionDetail(error: unknown): string | undefined {
+	const code = typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : '';
 	const name = error instanceof Error ? error.name : '';
 	const message = error instanceof Error ? error.message : '';
-	const detail = [name, message].filter(Boolean).join(': ');
+	const detail = [code || name, message].filter(Boolean).join(': ');
 	return detail ? detail.replace(/[\r\n]+/g, ' ').slice(0, 180) : undefined;
 }
 
@@ -375,13 +293,6 @@ function headerSafe(value: string): string {
 
 function isEmail(value: string): boolean {
 	return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
-}
-
-function base64UrlEncode(value: string): string {
-	const bytes = new TextEncoder().encode(value);
-	let binary = '';
-	for (const byte of bytes) binary += String.fromCharCode(byte);
-	return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
 function currentWeekKey(date = new Date()): string {

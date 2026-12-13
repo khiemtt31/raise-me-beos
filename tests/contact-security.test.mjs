@@ -16,22 +16,13 @@ function fixture(t, { throttle = false, quotaFail = false, provider = 'ok' } = {
   } } } });
   t.after(() => db.close());
   const calls = { attempts: [], quota: [], provider: [] };
-	t.mock.method(globalThis, 'fetch', async (url, options) => {
-		calls.provider.push({ url, options });
-		assert.ok(options.signal instanceof AbortSignal);
-		assert.equal(options.redirect, 'manual');
-		if (provider === 'oauth-invalid-grant') return Response.json({
-			error: 'invalid_grant',
-			error_description: 'Token has been expired or revoked.',
-		}, { status: 400 });
-		if (provider === 'oauth-fail') return new Response('', { status: 503 });
-    if (String(url).includes('/token')) return Response.json({ access_token: 'mock-token' });
-    if (provider === 'send-fail') throw new Error('Simulated lost response');
-    return Response.json({ id: 'mock-message' });
-  });
   const env = {
-    CONTACT_EMAIL: 'owner@example.com', GOOGLE_CLIENT_ID: 'mock',
-    GOOGLE_CLIENT_SECRET: 'mock', GOOGLE_REFRESH_TOKEN: 'mock',
+    CONTACT_EMAIL: 'owner@example.com',
+    EMAIL: { send: async message => {
+      calls.provider.push(message);
+      if (provider === 'send-fail') throw new Error('Simulated lost response');
+      return { messageId: 'mock-message' };
+    } },
     CONTACT_ATTEMPTS: { limit: async ({ key }) => {
       calls.attempts.push(key);
       return { success: !throttle };
@@ -55,11 +46,13 @@ test('valid contact preserves plain text, fixed recipient, and safe response hea
   const { send, calls } = fixture(t);
   const response = await send({ ...valid, name: 'Visitor\r\nBcc: bad', message: '<script>alert(1)</script>' });
   assert.equal(response.status, 200);
-  assert.equal(calls.provider.length, 2);
-  const mime = Buffer.from(JSON.parse(calls.provider[1].options.body).raw, 'base64url').toString();
-  assert.match(mime, /To: owner@example.com/);
-  assert.match(mime, /Content-Type: text\/plain/);
-  assert.doesNotMatch(mime.split('\r\n\r\n')[0], /\r\nBcc:/);
+  assert.equal(calls.provider.length, 1);
+  const email = calls.provider[0];
+  assert.equal(email.to, 'owner@example.com');
+  assert.deepEqual(email.from, { email: 'contact@portfolio.hanzotran.dpdns.org', name: 'Khiem Hanzo Tran' });
+  assert.deepEqual(email.replyTo, { email: 'visitor@example.com', name: 'Visitor  Bcc: bad' });
+  assert.doesNotMatch(email.subject, /[\r\n]/);
+  assert.match(email.text, /<script>alert\(1\)<\/script>/);
   assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(response.headers.get('cache-control'), 'no-store');
   assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'none'/);
@@ -139,30 +132,31 @@ test('successful sends still respect the persistent weekly budget', async t => {
   assert.deepEqual(await response.json(), {
     message: 'The weekly message limit has been reached. Please try again next week.',
   });
-  assert.equal(calls.provider.length, 10);
+  assert.equal(calls.provider.length, 5);
 });
 
-test('OAuth failure refunds delivery budget but every attempt is counted', async t => {
-  const { send, calls } = fixture(t, { provider: 'oauth-fail' });
-  for (let i = 0; i < 6; i++) assert.equal((await send()).status, 502);
-  assert.equal(calls.attempts.length, 6);
-  assert.equal(calls.quota.filter(call => call.action === 'release').length, 6);
+test('missing native email binding fails safely before reserving quota', async t => {
+  const { send, calls, env } = fixture(t);
+  env.EMAIL = undefined;
+  assert.equal((await send()).status, 503);
+  assert.equal(calls.quota.length, 0);
+  assert.equal(calls.provider.length, 0);
 });
 
-test('OAuth errors log provider status and safe error details', async t => {
+test('email provider errors log safe details', async t => {
   const errors = [];
   t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
-  const { send } = fixture(t, { provider: 'oauth-invalid-grant' });
+  const { send } = fixture(t, { provider: 'send-fail' });
   assert.equal((await send()).status, 502);
-  assert.ok(errors.includes('oauth provider request failed with 400 (invalid_grant: Token has been expired or revoked.)'));
+  assert.ok(errors.includes('email provider request failed (Error: Simulated lost response)'));
 });
 
-test('uncertain Gmail delivery retains its slot and never retries or refunds', async t => {
+test('uncertain email delivery retains its slot and never retries or refunds', async t => {
   const { send, calls } = fixture(t, { provider: 'send-fail' });
   for (let i = 0; i < 5; i++) assert.equal((await send()).status, 502);
   assert.equal((await send()).status, 429);
   assert.equal(calls.quota.filter(call => call.action === 'release').length, 0);
-  assert.equal(calls.provider.length, 10);
+  assert.equal(calls.provider.length, 5);
 });
 
 test('explicit filled honeypot is harmless and cannot send', async t => {

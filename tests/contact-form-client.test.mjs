@@ -25,7 +25,8 @@ test('contact client shows the quota message as a warning toast', async t => {
       return { name: 'Visitor', email: 'visitor@example.com', message: 'Hello' }[field];
     }
   };
-  globalThis.fetch = async () => response;
+  let resolveFetch;
+  globalThis.fetch = () => new Promise(resolve => { resolveFetch = () => resolve(response); });
   t.after(() => {
     globalThis.document = previousDocument;
     globalThis.FormData = previousFormData;
@@ -33,7 +34,11 @@ test('contact client shows the quota message as a warning toast', async t => {
   });
 
   await import(`../src/scripts/contact-form.ts?client-test=${Date.now()}`);
-  await submitHandler({ preventDefault: () => {} });
+  const firstSubmit = submitHandler({ preventDefault: () => {} });
+  assert.equal(status.textContent, 'Sending…');
+  assert.equal(status.dataset.state, 'info');
+  resolveFetch();
+  await firstSubmit;
 
   assert.equal(status.hidden, false);
   assert.equal(status.textContent, 'The weekly message limit has been reached. Please try again next week.');
@@ -41,7 +46,9 @@ test('contact client shows the quota message as a warning toast', async t => {
   assert.equal(button.disabled, false);
 
   response = Response.json({ message: 'Email delivery is temporarily unavailable. Please try again later.' }, { status: 502 });
-  await submitHandler({ preventDefault: () => {} });
+  const secondSubmit = submitHandler({ preventDefault: () => {} });
+  resolveFetch();
+  await secondSubmit;
   assert.equal(status.textContent, 'Email delivery is temporarily unavailable. Please try again later.');
   assert.equal(status.dataset.state, 'error');
 });
